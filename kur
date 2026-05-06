@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# mediapanel kurulum scripti
+# kullanım: ./kur
+
+set -e
+
+# ─── renkler ───
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+GRAY='\033[0;37m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+# ─── helper ───
+log()  { echo -e "${GRAY}·${NC} $1"; }
+ok()   { echo -e "${GREEN}✓${NC} $1"; }
+warn() { echo -e "${YELLOW}!${NC} $1"; }
+err()  { echo -e "${RED}✗${NC} $1"; }
+section() { echo -e "\n${BOLD}${BLUE}▸${NC} ${BOLD}$1${NC}"; }
+
+# ─── kurulum yolları ───
+APP_DIR="$HOME/.local/share/mediapanel"
+APP_FILE="$APP_DIR/mediapanel.py"
+DESKTOP_DIR="$HOME/.local/share/applications"
+DESKTOP_FILE="$DESKTOP_DIR/mediapanel.desktop"
+ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
+ICON_PATH="$ICON_DIR/mediapanel.svg"
+
+# ─── distro tespit ───
+detect_distro() {
+    if [[ ! -f /etc/os-release ]]; then
+        echo "unknown"
+        return
+    fi
+    local id
+    id=$(grep -E '^ID=' /etc/os-release | cut -d= -f2 | tr -d '"')
+    local id_like
+    id_like=$(grep -E '^ID_LIKE=' /etc/os-release | cut -d= -f2 | tr -d '"')
+
+    case "$id" in
+        arch|manjaro|endeavouros|garuda|cachyos) echo "arch" ;;
+        debian|ubuntu|linuxmint|pop|elementary|zorin) echo "debian" ;;
+        fedora|rhel|centos|rocky|almalinux) echo "fedora" ;;
+        opensuse*|suse) echo "suse" ;;
+        *)
+            case "$id_like" in
+                *arch*) echo "arch" ;;
+                *debian*|*ubuntu*) echo "debian" ;;
+                *fedora*|*rhel*) echo "fedora" ;;
+                *suse*) echo "suse" ;;
+                *) echo "unknown" ;;
+            esac
+            ;;
+    esac
+}
+
+check_pyqt6() {
+    local py
+    py=$(command -v python3 || command -v python)
+    "$py" -c "from PyQt6.QtWidgets import QApplication" &>/dev/null
+}
+
+install_pyqt6_pip() {
+    local py
+    py=$(command -v python3 || command -v python)
+    log "pip ile PyQt6 kurulacak"
+
+    if ! "$py" -m pip --version &>/dev/null; then
+        err "pip yüklü değil"
+        case "$DISTRO" in
+            fedora) log "kurulum: sudo dnf install python3-pip" ;;
+            debian) log "kurulum: sudo apt install python3-pip" ;;
+            arch)   log "kurulum: sudo pacman -S python-pip" ;;
+        esac
+        return 1
+    fi
+
+    "$py" -m pip install --user --break-system-packages PyQt6 2>/dev/null || \
+    "$py" -m pip install --user PyQt6
+}
+
+# ─── ana script ───
+clear
+echo -e "${BOLD}mediapanel kurulum${NC}"
+echo -e "${GRAY}gerekli araçları kurar, uygulamayı sisteme yerleştirir${NC}\n"
+
+DISTRO=$(detect_distro)
+log "tespit edilen sistem: ${BOLD}$DISTRO${NC}"
+
+if [[ "$DISTRO" == "unknown" ]]; then
+    err "sisteminiz tanınmadı"
+    echo -e "\nşu dağıtımlar destekleniyor: arch, debian/ubuntu, fedora, opensuse"
+    echo -e "manuel kurulum için README.md dosyasına bakın"
+    exit 1
+fi
+
+# ─── kaynak dosya kontrolü ───
+SOURCE_DIR="$(cd "$(dirname "$0")" && pwd)"
+SOURCE_FILE="$SOURCE_DIR/mediapanel.py"
+
+if [[ ! -f "$SOURCE_FILE" ]]; then
+    err "mediapanel.py bulunamadı"
+    log "bu script'in mediapanel.py ile aynı klasörde olması lazım"
+    log "şu an: $SOURCE_DIR"
+    exit 1
+fi
+
+# ─── python kontrolü ───
+section "python kontrolü"
+if ! command -v python3 &>/dev/null && ! command -v python &>/dev/null; then
+    err "python yüklü değil"
+    case "$DISTRO" in
+        arch) log "kurulum: sudo pacman -S python" ;;
+        debian) log "kurulum: sudo apt install python3" ;;
+        fedora) log "kurulum: sudo dnf install python3 python3-pip" ;;
+        suse) log "kurulum: sudo zypper install python3 python3-pip" ;;
+    esac
+    exit 1
+fi
+ok "python bulundu"
+
+# ─── paket kurulumu ───
+section "gerekli araçlar"
+
+case "$DISTRO" in
+    arch)
+        PACKAGES="python-pyqt6 ttf-ibm-plex ffmpeg imagemagick libheif perl-image-exiftool poppler p7zip libreoffice-fresh ghostscript zip pandoc"
+        log "pacman ile kuracağım:"
+        echo -e "${GRAY}  $PACKAGES${NC}\n"
+        read -p "devam edilsin mi? [E/h] " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Eeyy]?$ ]]; then
+            warn "iptal edildi"
+            exit 0
+        fi
+        sudo pacman -S --needed $PACKAGES
+        ;;
+    debian)
+        PACKAGES="python3-pyqt6 fonts-ibm-plex ffmpeg imagemagick libheif-examples libimage-exiftool-perl poppler-utils p7zip-full libreoffice ghostscript zip pandoc python3-pip"
+        log "apt ile kuracağım:"
+        echo -e "${GRAY}  $PACKAGES${NC}\n"
+        read -p "devam edilsin mi? [E/h] " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Eeyy]?$ ]]; then
+            warn "iptal edildi"
+            exit 0
+        fi
+        sudo apt update
+        sudo apt install -y $PACKAGES || sudo apt install -y ${PACKAGES//python3-pyqt6/}
+        ;;
+    fedora)
+        if ! rpm -q rpmfusion-free-release &>/dev/null; then
+            warn "rpm fusion deposu kurulu değil — ffmpeg için gerekli"
+            read -p "rpm fusion kurulsun mu? [E/h] " -n 1 -r
+            echo
+            if [[ $REPLY =~ ^[Eeyy]?$ ]]; then
+                sudo dnf install -y "https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+            fi
+        fi
+
+        PACKAGES="python3 python3-pip ibm-plex-mono-fonts ffmpeg ImageMagick libheif perl-Image-ExifTool poppler-utils p7zip libreoffice ghostscript zip pandoc"
+        log "dnf ile kuracağım:"
+        echo -e "${GRAY}  $PACKAGES${NC}"
+        log "(ffmpeg-free varsa ffmpeg ile değiştirilecek)"
+        echo
+        read -p "devam edilsin mi? [E/h] " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Eeyy]?$ ]]; then
+            warn "iptal edildi"
+            exit 0
+        fi
+        sudo dnf install -y --allowerasing $PACKAGES
+        ;;
+    suse)
+        PACKAGES="python3 python3-pip ibm-plex-mono-fonts ffmpeg ImageMagick libheif1 exiftool poppler-tools p7zip libreoffice ghostscript zip pandoc"
+        log "zypper ile kuracağım:"
+        echo -e "${GRAY}  $PACKAGES${NC}\n"
+        read -p "devam edilsin mi? [E/h] " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Eeyy]?$ ]]; then
+            warn "iptal edildi"
+            exit 0
+        fi
+        sudo zypper install -y $PACKAGES
+        ;;
+esac
+
+ok "paketler kuruldu"
+
+# ─── PyQt6 import test ───
+section "pyqt6 kontrolü"
+
+if check_pyqt6; then
+    ok "pyqt6 hazır (sistem paketinden)"
+else
+    warn "pyqt6 sistem paketinden import edilemiyor"
+    install_pyqt6_pip || {
+        err "pyqt6 kurulamadı"
+        log "manuel kurulum: pip install --user --break-system-packages PyQt6"
+        exit 1
+    }
+
+    if check_pyqt6; then
+        ok "pyqt6 pip ile kuruldu"
+    else
+        err "pyqt6 hâlâ import edilemiyor"
+        log "muhtemel sebep: ~/.local/bin PATH'de değil"
+        exit 1
+    fi
+fi
+
+# ─── uygulamayı sisteme kopyala ───
+section "uygulama dosyaları"
+
+mkdir -p "$APP_DIR"
+cp "$SOURCE_FILE" "$APP_FILE"
+chmod +x "$APP_FILE"
+ok "uygulama kopyalandı: $APP_FILE"
+
+# ─── ikon ───
+mkdir -p "$ICON_DIR"
+cat > "$ICON_PATH" << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect x="8" y="8" width="112" height="112" rx="22" fill="#1a1a1d"/>
+  <rect x="8" y="8" width="112" height="112" rx="22" fill="none" stroke="#e8e8e8" stroke-width="2" opacity="0.1"/>
+  <g fill="none" stroke="#e8e8e8" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 36 44 L 36 84 L 64 64 Z" fill="#e8e8e8"/>
+    <path d="M 76 50 L 92 50 M 76 64 L 92 64 M 76 78 L 88 78"/>
+  </g>
+</svg>
+EOF
+ok "ikon oluşturuldu"
+
+# ─── .desktop ───
+mkdir -p "$DESKTOP_DIR"
+PYTHON_CMD=$(command -v python3 || command -v python)
+
+cat > "$DESKTOP_FILE" << EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Dosya Dönüştürücü
+GenericName=Dosya Dönüştürücü
+Comment=Video, ses, resim, döküman ve arşiv dönüştür
+Exec=$PYTHON_CMD $APP_FILE
+Icon=mediapanel
+Terminal=false
+Categories=Utility;AudioVideo;Audio;Video;Graphics;
+Keywords=video;ses;resim;pdf;dönüştür;convert;ffmpeg;
+StartupNotify=true
+EOF
+
+chmod +x "$DESKTOP_FILE"
+ok "kısayol oluşturuldu"
+
+# ─── cache yenile ───
+if command -v gtk-update-icon-cache &>/dev/null; then
+    gtk-update-icon-cache "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+fi
+if command -v update-desktop-database &>/dev/null; then
+    update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true
+fi
+
+# ─── bitiş ───
+echo
+echo -e "${GREEN}${BOLD}━━━ kurulum tamamlandı ━━━${NC}"
+echo
+echo -e "uygulama sisteme kuruldu — bu klasörü artık silebilirsin"
+echo
+echo -e "açma yolları:"
+echo -e "  ${GRAY}·${NC} uygulama menüsünde ${BOLD}'Dosya Dönüştürücü'${NC} ara"
+echo -e "  ${GRAY}·${NC} terminalden: ${BOLD}python3 $APP_FILE${NC}"
+echo
+echo -e "kaldırmak için bu klasörden: ${BOLD}./kaldir${NC}"
+echo -e "veya kurulu yerden: ${BOLD}rm -rf $APP_DIR $DESKTOP_FILE $ICON_PATH${NC}"
+echo
